@@ -8,6 +8,14 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(here, '..')
 const app = express()
 const port = Number(process.env.PORT || 4174)
+let datasetAssetFetcher = null
+let serverDatasetBundlePromise = null
+
+export { app, port }
+
+export const setDatasetAssetFetcher = (fetcher) => {
+  datasetAssetFetcher = typeof fetcher === 'function' ? fetcher : null
+}
 
 const collections = {
   payroll: path.join(root, 'Folha-de-pagamento_2015-2026_CSV'),
@@ -33,7 +41,68 @@ const qddExpenseNames = {
   '3.3.90.35.00': 'Serviços de consultoria',
   '3.3.90.33.00': 'Passagens e despesas com locomoção',
 }
+const serverDatasetBundlePath = '/data/servers-bundle.json'
+const isServerDataset = (file) => {
+  const relative = path.relative(collections.servers, file)
+  return relative && !relative.startsWith('..') && !path.isAbsolute(relative)
+}
+const serverDatasetKey = (file) => path.relative(collections.servers, file).split(path.sep).join('/')
+const readServerDatasetBundle = async () => {
+  if (!serverDatasetBundlePromise) {
+    serverDatasetBundlePromise = (async () => {
+      const response = await datasetAssetFetcher(serverDatasetBundlePath)
+      if (!response.ok) throw new Error(`Pacote de dados históricos de servidores indisponível (HTTP ${response.status}).`)
+      return response.json()
+    })().catch((error) => {
+      serverDatasetBundlePromise = null
+      throw error
+    })
+  }
+  return serverDatasetBundlePromise
+}
+const datasetAssetPath = (file) => {
+  if (isServerDataset(file)) return serverDatasetBundlePath
+  for (const base of Object.values(collections)) {
+    const relative = path.relative(base, file)
+    if (relative && !relative.startsWith('..') && !path.isAbsolute(relative)) {
+      return `/data/${path.basename(base)}/${relative.split(path.sep).map(encodeURIComponent).join('/')}`
+    }
+  }
+  return null
+}
+
+const datasetExists = async (file) => {
+  const assetPath = datasetAssetPath(file)
+  if (datasetAssetFetcher && assetPath) {
+    if (isServerDataset(file)) {
+      const bundle = await readServerDatasetBundle()
+      return Object.hasOwn(bundle.files ?? {}, serverDatasetKey(file))
+    }
+    const response = await datasetAssetFetcher(assetPath, { method: 'HEAD' })
+    return response.ok && !response.headers.get('content-type')?.includes('text/html')
+  }
+  await fs.access(file)
+  return true
+}
+
 const text = async (file) => {
+  const assetPath = datasetAssetPath(file)
+  if (datasetAssetFetcher && assetPath) {
+    const hit = cache.get(file)
+    if (hit) return hit.value
+    if (isServerDataset(file)) {
+      const bundle = await readServerDatasetBundle()
+      const value = bundle.files?.[serverDatasetKey(file)]
+      if (typeof value !== 'string') throw new Error(`Arquivo de dados não encontrado: ${path.basename(file)}`)
+      cache.set(file, { mtime: 0, value })
+      return value
+    }
+    const response = await datasetAssetFetcher(assetPath)
+    if (!response.ok || response.headers.get('content-type')?.includes('text/html')) throw new Error(`Arquivo de dados não encontrado: ${path.basename(file)}`)
+    const value = await response.text()
+    cache.set(file, { mtime: 0, value })
+    return value
+  }
   const stat = await fs.stat(file)
   const hit = cache.get(file)
   if (hit?.mtime === stat.mtimeMs) return hit.value
@@ -547,13 +616,15 @@ app.get('/api/qdd-execution/:year/records/:id', async (req, res, next) => {
 
 app.get('/api/meta', async (_req, res, next) => {
   try {
-    const stats = await Promise.all(Object.values(collections).map((dir) => fs.stat(dir)))
+    const updatedAt = datasetAssetFetcher
+      ? process.env.DATASET_SNAPSHOT_AT || null
+      : new Date(Math.max(...(await Promise.all(Object.values(collections).map((dir) => fs.stat(dir)))).map((item) => item.mtimeMs))).toISOString()
     res.json({
       range: { from: 2015, to: 2026 },
       monthlyPeriods: 144,
       thirteenthPeriods: 12,
       serverPeriods: 144,
-      updatedAt: new Date(Math.max(...stats.map((item) => item.mtimeMs))).toISOString(),
+      updatedAt,
       source: 'Câmara Municipal de Parauapebas',
     })
   } catch (error) { next(error) }
@@ -1031,7 +1102,9 @@ app.get('/api/representatives/:id/cabinet-staff', async (req, res, next) => {
     for (let year = 2015; year <= 2026; year += 1) {
       for (let month = 1; month <= 12; month += 1) {
         const file = serverFile(year, month)
-        try { await fs.access(file); availableMonths.push({ year, month, file }) } catch {}
+        try {
+          if (await datasetExists(file)) availableMonths.push({ year, month, file })
+        } catch {}
       }
     }
     if (!availableMonths.length) return res.status(404).json({ status: 'unavailable', message: 'Não há exportações locais de servidores disponíveis.' })
@@ -1409,10 +1482,12 @@ app.get('/api/representatives/:id', async (req, res, next) => {
     }
     const synchronizedAt = Date.now()
     representativeProfileCache.set(cacheKey, { time: synchronizedAt, value })
-    await fs.mkdir(representativeDataDirectory, { recursive: true })
-    const tempPath = `${persistentProfilePath}.${process.pid}.tmp`
-    await fs.writeFile(tempPath, JSON.stringify({ version: representativeProfileVersion, syncedAt: synchronizedAt, value }), 'utf8')
-    await fs.rename(tempPath, persistentProfilePath)
+    if (process.env.CLOUDFLARE_WORKER !== '1') {
+      await fs.mkdir(representativeDataDirectory, { recursive: true })
+      const tempPath = `${persistentProfilePath}.${process.pid}.tmp`
+      await fs.writeFile(tempPath, JSON.stringify({ version: representativeProfileVersion, syncedAt: synchronizedAt, value }), 'utf8')
+      await fs.rename(tempPath, persistentProfilePath)
+    }
     representativeProfileInFlight.delete(cacheKey)
     if (!res.headersSent) res.json(value)
   } catch (error) {
@@ -1446,24 +1521,26 @@ app.get('/files/:collection/:year/:filename', async (req, res, next) => {
     const file = path.join(base, String(year), req.params.filename)
     const resolved = path.resolve(file)
     if (!resolved.startsWith(path.resolve(base) + path.sep)) return res.sendStatus(400)
-    await fs.access(resolved)
-    res.download(resolved)
+    const contents = await text(resolved)
+    res.type('text/csv; charset=utf-8').attachment(path.basename(resolved)).send(contents)
   } catch (error) { next(error) }
 })
 
 const dist = path.join(root, 'dist')
-app.use(express.static(dist, { index: false }))
-app.get(/.*/, async (req, res, next) => {
-  if (req.path.startsWith('/api/') || req.path.startsWith('/files/')) return next()
-  try { await fs.access(path.join(dist, 'index.html')); res.sendFile(path.join(dist, 'index.html')) } catch { next() }
-})
+if (process.env.CLOUDFLARE_WORKER !== '1') {
+  app.use(express.static(dist, { index: false }))
+  app.get(/.*/, async (req, res, next) => {
+    if (req.path.startsWith('/api/') || req.path.startsWith('/files/')) return next()
+    try { await fs.access(path.join(dist, 'index.html')); res.sendFile(path.join(dist, 'index.html')) } catch { next() }
+  })
+}
 
 app.use((error, _req, res, _next) => {
   console.error(error)
   res.status(500).json({ status: 'unavailable', error: 'Não foi possível consultar a fonte neste momento.' })
 })
 
-app.listen(port, () => {
+if (process.env.CLOUDFLARE_WORKER !== '1') app.listen(port, () => {
   console.log(`API disponível em http://localhost:${port}`)
   const syncQddExecution = () => fetchQddExecution(2026).catch((error) => {
     console.warn(`Não foi possível atualizar a execução da Câmara: ${error.message}`)

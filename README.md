@@ -79,6 +79,24 @@ Para executar somente a API:
 npm run start
 ```
 
+## Publicar pela Cloudflare a partir do GitHub
+
+O projeto está preparado para ser compilado como Cloudflare Worker com assets estáticos. A API Express roda dentro do Worker, e os CSVs necessários são incluídos no build. O histórico de servidores é empacotado em um asset único para reduzir chamadas internas.
+
+Para conectar o repositório, no painel Cloudflare abra **Workers & Pages**, conecte o GitHub em **Settings → Builds** do Worker e escolha `TersanPlay/vigilant-public-data`, branch `main`. Configure o build com os comandos abaixo:
+
+| Configuração | Valor |
+| --- | --- |
+| Diretório raiz | `/` |
+| Comando de build | `npm run build` |
+| Comando de deploy | `npm run deploy:cloudflare` |
+
+Cada atualização enviada à branch `main` inicia um novo build e publica o Worker. A implantação manual, quando necessária, é feita depois do build com `npm run deploy:cloudflare`.
+
+Para testar localmente com o runtime Cloudflare, use `npm run dev:cloudflare`. O desenvolvimento habitual com Express continua disponível em `npm run dev`.
+
+Os dados incluídos no build são retratos dos CSVs versionados no repositório. A publicação não atualiza esses arquivos a partir da fonte oficial automaticamente.
+
 ## Dados e fontes
 
 As pastas abaixo contêm as exportações CSV utilizadas pela API local. Os índices e arquivos de leitura incluídos em cada conjunto registram a origem, a competência e a situação das exportações.
@@ -110,7 +128,9 @@ O padrão visual e as regras dos componentes compartilhados estão documentados 
 
 ```text
 src/                   Aplicação React, páginas e componentes de interface
-server/                API Express e leitura dos conjuntos CSV
+server/                API Express local e adaptador Cloudflare Worker
+scripts/               Preparação dos datasets para build
+cloudflare.config.ts   Configuração do Worker e assets
 docs/                  Documentação técnica e auditorias
 .agents/skills/         Skill de Design System do projeto
 Folha-de-pagamento_*/   Exportações oficiais de folha e décimo terceiro

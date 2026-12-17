@@ -4,8 +4,12 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "concurrently -k -n API,WEB -c cyan,green \"node --watch server/index.mjs\" \"vite\"",
+    "dev": "concurrently -k -n API,WEB -c cyan,green \"node --watch server/index.mjs\" \"vite --config vite.config.ts\"",
+    "predev": "node scripts/prepare-cloudflare-data.mjs",
+    "dev:cloudflare": "node scripts/prepare-cloudflare-data.mjs && node scripts/cloudflare-dev.mjs",
+    "prebuild": "node scripts/prepare-cloudflare-data.mjs",
     "build": "tsc -b && vite build",
+    "deploy:cloudflare": "cf deploy --prebuilt",
     "start": "node server/index.mjs",
     "check": "tsc -b --pretty false"
   },
@@ -27,11 +31,13 @@
     "vaul": "^1.1.2"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.1.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^26.6.12",
     "@types/react": "^19.2.7",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.1.1",
+    "cf": "^1.1.0",
     "concurrently": "^9.2.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^5.9.3",
