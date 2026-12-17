@@ -42,6 +42,21 @@ const qddExpenseNames = {
   '3.3.90.33.00': 'Passagens e despesas com locomoção',
 }
 const serverDatasetBundlePath = '/data/servers-bundle.json'
+const preparedPayrollHistoryPath = '/data/payroll-history.json'
+const preparedServerHistoryPath = '/data/servers-history.json'
+const preparedHistoryBundlePromises = new Map()
+const readPreparedHistory = async (assetPath) => {
+  if (!datasetAssetFetcher) return null
+  if (!preparedHistoryBundlePromises.has(assetPath)) preparedHistoryBundlePromises.set(assetPath, (async () => {
+    const response = await datasetAssetFetcher(assetPath)
+    if (!response.ok) throw new Error(`Resumo histórico indisponível (HTTP ${response.status}).`)
+    return response.json()
+  })().catch((error) => {
+    preparedHistoryBundlePromises.delete(assetPath)
+    throw error
+  }))
+  return preparedHistoryBundlePromises.get(assetPath)
+}
 const isServerDataset = (file) => {
   const relative = path.relative(collections.servers, file)
   return relative && !relative.startsWith('..') && !path.isAbsolute(relative)
@@ -700,7 +715,9 @@ app.get('/api/payroll', async (req, res, next) => {
     if (req.query.history === 'true') {
       const monthCount = 12
       const cacheKey = `payroll-history-${year}-${monthCount}`
-      if (!historyCache.has(cacheKey)) historyCache.set(cacheKey, Promise.all(Array.from({ length: monthCount }, async (_, index) => {
+      if (!historyCache.has(cacheKey)) historyCache.set(cacheKey, datasetAssetFetcher
+        ? readPreparedHistory(preparedPayrollHistoryPath).then((bundle) => (bundle?.months ?? []).filter((entry) => entry.year === year))
+        : Promise.all(Array.from({ length: monthCount }, async (_, index) => {
         const currentMonth = index + 1
         const monthRows = await csv(payrollFile(year, currentMonth))
         const serverRows = await csv(serverFile(year, currentMonth))
@@ -732,7 +749,9 @@ app.get('/api/servers', async (req, res, next) => {
     }))
     const historyMonthCount = (year - 2015) * 12 + month
     const historyCacheKey = `servers-history-${year}-${month}`
-    if (req.query.history === 'true' && !historyCache.has(historyCacheKey)) historyCache.set(historyCacheKey, Promise.all(Array.from({ length: historyMonthCount }, async (_, index) => {
+    if (req.query.history === 'true' && !historyCache.has(historyCacheKey)) historyCache.set(historyCacheKey, datasetAssetFetcher
+      ? readPreparedHistory(preparedServerHistoryPath).then((bundle) => (bundle?.months ?? []).slice(0, historyMonthCount))
+      : Promise.all(Array.from({ length: historyMonthCount }, async (_, index) => {
           const currentYear = 2015 + Math.floor(index / 12)
           const currentMonth = index % 12 + 1
           const historyRows = await csv(serverFile(currentYear, currentMonth))
