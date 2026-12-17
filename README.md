@@ -1,33 +1,97 @@
 # Parauapebas Aberta
 
-Portal público de transparência da Câmara Municipal de Parauapebas. A aplicação permite consultar folha de pagamento, servidores, representantes, documentos legislativos e execução orçamentária.
+Portal público de transparência da Câmara Municipal de Parauapebas. Reúne consultas sobre folha de pagamento, servidores, representantes, legislação e orçamento em uma interface responsiva, aberta ao público e sem cadastro.
 
-## Requisitos
+## O que você encontra
 
-- Node.js 20 ou superior
-- npm
+- **Folha de pagamento** — remunerações, descontos, valores líquidos e comparações por competência, com explicações sobre os cálculos.
+- **Quem trabalha na Câmara** — consulta de cargos, vínculos, lotações e histórico funcional conforme os dados exportados.
+- **Representantes** — perfis parlamentares e informações de atuação conectadas ao SAPL.
+- **Leis e projetos** — pesquisa de matérias legislativas e acesso às fontes oficiais.
+- **Orçamento público** — guias sobre LOA, QDD e planejamento municipal.
+- **Orçamento da Câmara** — consulta de dotações e execução, incluindo empenhos, liquidações e pagamentos disponíveis por exercício.
 
-## Instalação e execução
+## Páginas principais
+
+| Página | Rota |
+| --- | --- |
+| Portal inicial | `/` |
+| Folha de pagamento | `/folha-pagamento` |
+| Servidores | `/quem-trabalha` |
+| Leis e projetos | `/legislacao` |
+| Orçamento público | `/orcamento-publico` |
+| Orçamento da Câmara | `/qdd-camara` |
+| Execução orçamentária | `/execucao-orcamentaria-camara` |
+| Perfil parlamentar | `/vereadores/{id}` |
+| Matéria legislativa | `/legislacao/{id}` |
+
+## Tecnologias
+
+- React 19, TypeScript e Vite
+- Express para a API local
+- Tailwind CSS e componentes compartilhados baseados em shadcn/ui
+- CSV Parse para leitura das exportações de dados
+
+## Executar localmente
+
+Pré-requisitos: Node.js e npm instalados.
 
 ```bash
+git clone https://github.com/TersanPlay/vigilant-public-data.git
+cd vigilant-public-data
 npm install
 npm run dev
 ```
 
-O comando inicia a aplicação web e a API local. Para validar e gerar a versão de produção:
+O modo de desenvolvimento inicia a API Express em `http://localhost:4174` e a aplicação Vite em `http://localhost:5173`. A aplicação encaminha as chamadas `/api` e `/files` para a API local.
+
+Para verificar os tipos e gerar o build de produção:
 
 ```bash
 npm run check
 npm run build
 ```
 
-## Dados locais
+Para executar somente a API:
 
-As pastas `Folha-de-pagamento_2015-2026_CSV`, `Folha-de-pagamento_13o_2015-2026_CSV` e `Servidores-e-Vereadores_2015-2026_CSV` contêm exportações públicas usadas pelo servidor para as consultas locais. Mantenha a estrutura de diretórios e consulte os arquivos `LEIA-ME` e índices incluídos nas pastas para conhecer as fontes e competências.
+```bash
+npm run start
+```
 
-A execução orçamentária é consultada nas fontes oficiais configuradas pela aplicação. A disponibilidade e os campos podem variar por exercício.
+## Dados e fontes
 
-## Documentação
+As pastas abaixo contêm as exportações CSV utilizadas pela API local. Os índices e arquivos de leitura incluídos em cada conjunto registram a origem, a competência e a situação das exportações.
 
-- `docs/DESIGN_SYSTEM.md` descreve os padrões compartilhados de interface.
-- `Portal-de-Transparencia-Publica_Parauapebas.md` contém as orientações do projeto.
+- `Folha-de-pagamento_2015-2026_CSV` — remunerações mensais.
+- `Folha-de-pagamento_13o_2015-2026_CSV` — arquivos próprios de décimo terceiro.
+- `Servidores-e-Vereadores_2015-2026_CSV` — cadastro funcional por competência.
+
+As exportações locais são retratos dos dados consultados na fonte, não uma sincronização automática em tempo real. Para atualizar o conjunto, obtenha novas exportações oficiais, revise os índices e preserve a estrutura de pastas e os nomes esperados pela API.
+
+Fontes institucionais utilizadas pelo portal:
+
+- [Portal da Transparência da Câmara Municipal](https://transparencia.parauapebas.pa.leg.br/)
+- [SAPL da Câmara Municipal](https://sapl.parauapebas.pa.leg.br/)
+- [Portal da Transparência ASPEC](https://transparencia.parauapebas.pa.gov.br/)
+- [Documentação da API do Governo Transparente](https://www.governotransparente.com.br/doc/apisrestdoportal.pdf)
+
+## Como interpretar os dados
+
+As informações são apresentadas conforme os campos publicados pelas fontes oficiais. A disponibilidade pode variar por ano e por conjunto de dados. Uma competência sem registros identificados não deve ser interpretada automaticamente como valor zero.
+
+Os dados de execução orçamentária identificam despesas e classificações disponíveis na fonte. Quando não há identificação confiável de gabinete ou centro de custo, o portal não atribui a despesa a um vereador, gabinete ou setor.
+
+## Design System
+
+O padrão visual e as regras dos componentes compartilhados estão documentados em [`docs/DESIGN_SYSTEM.md`](docs/DESIGN_SYSTEM.md). A skill de design do projeto está em [`.agents/skills/ui-architect-asj`](.agents/skills/ui-architect-asj).
+
+## Estrutura do projeto
+
+```text
+src/                   Aplicação React, páginas e componentes de interface
+server/                API Express e leitura dos conjuntos CSV
+docs/                  Documentação técnica e auditorias
+.agents/skills/         Skill de Design System do projeto
+Folha-de-pagamento_*/   Exportações oficiais de folha e décimo terceiro
+Servidores-*/           Exportações de servidores e vereadores
+```
