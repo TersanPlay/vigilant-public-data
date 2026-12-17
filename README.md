@@ -2,6 +2,27 @@
 
 Portal público de transparência da Câmara Municipal de Parauapebas. Reúne consultas sobre folha de pagamento, servidores, representantes, legislação e orçamento em uma interface responsiva, aberta ao público e sem cadastro.
 
+## Prévia da aplicação
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/portal-inicial.png"><img src="docs/screenshots/portal-inicial.png" alt="Página inicial com o destaque da transparência pública e acesso aos dados da Câmara" width="100%"></a>
+      <p><strong>Portal inicial</strong><br>Apresentação do serviço público e acesso aos dados.</p>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/folha-de-pagamento.png"><img src="docs/screenshots/folha-de-pagamento.png" alt="Painel de folha de pagamento com resumo mensal, estimativa anual e gráfico por competência" width="100%"></a>
+      <p><strong>Folha de pagamento</strong><br>Resumo da remuneração, série mensal e estimativa anual.</p>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <a href="docs/screenshots/servicos-ao-cidadao.png"><img src="docs/screenshots/servicos-ao-cidadao.png" alt="Grade de serviços ao cidadão para consultar folha, servidores, leis, orçamento e canais oficiais" width="100%"></a>
+      <p><strong>Serviços ao cidadão</strong><br>Atalhos para consultas públicas e canais institucionais.</p>
+    </td>
+  </tr>
+</table>
+
 ## O que você encontra
 
 - **Folha de pagamento** — remunerações, descontos, valores líquidos e comparações por competência, com explicações sobre os cálculos.
