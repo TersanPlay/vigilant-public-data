@@ -1,0 +1,40 @@
+{
+  "name": "portal-transparencia-parauapebas",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k -n API,WEB -c cyan,green \"node --watch server/index.mjs\" \"vite\"",
+    "build": "tsc -b && vite build",
+    "start": "node server/index.mjs",
+    "check": "tsc -b --pretty false"
+  },
+  "dependencies": {
+    "@base-ui/react": "^1.9.0",
+    "class-variance-authority": "^0.7.1",
+    "cmdk": "^1.1.1",
+    "cn": "^0.5.2",
+    "csv-parse": "^7.0.3",
+    "date-fns": "^4.4.0",
+    "express": "^5.1.0",
+    "lucide-react": "^1.91.0",
+    "next-themes": "^0.4.6",
+    "radix-ui": "^1.8.4",
+    "react": "^19.2.0",
+    "react-day-picker": "^10.0.3",
+    "react-dom": "^19.2.0",
+    "sonner": "^2.0.8",
+    "vaul": "^1.1.2"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.2.7",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^5.1.1",
+    "concurrently": "^9.2.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.9.3",
+    "vite": "^7.2.7"
+  }
+}

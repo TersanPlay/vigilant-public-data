@@ -1,0 +1,13 @@
+﻿SERVIDORES E VEREADORES | CÂMARA MUNICIPAL DE PARAUAPEBAS
+
+Fonte: https://transparencia.parauapebas.pa.leg.br/rh/servidores/
+Consulta em 14/12/2026. Anos oferecidos no portal: 2015 a 2026.
+Períodos consultados: janeiro a dezembro de cada ano; 13º não incluído.
+Filtros: Lotação = Todas; Cargo = Todos; Nome em branco.
+Os arquivos preservam as exportações oficiais, agrupadas por ano.
+O índice mostra os links oficiais, os totais de linhas por CSV e a situação de cada exportação.
+As exportações de meses sem registros foram mantidas para documentar a consulta.
+
+Períodos sem registros no CSV: 12/2026.
+Exportações não confirmadas: 12.
+Exportações disponíveis apenas pelo link oficial: 0.
