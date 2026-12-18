@@ -189,9 +189,12 @@ const serverFile = (year, month) => path.join(collections.servers, String(year),
 const payrollFile = (year, month) => path.join(collections.payroll, String(year), `Folha-de-pagamento_${year}-${String(month).padStart(2, '0')}.csv`)
 const thirteenthFile = (year) => path.join(collections.thirteenth, String(year), `Folha-de-pagamento_13o_${year}.csv`)
 
-const payrollLotacaoMap = async (year, month) => {
-  const [serverRows, payrollRows] = await Promise.all([csv(serverFile(year, month)), csv(payrollFile(year, month))])
-  const payrollKeys = new Set(payrollRows.map((row) => String(row['Matrícula'] ?? '')))
+const payrollLotacaoMap = async (year, month, payrollRows = null) => {
+  const [serverRows, sourceRows] = await Promise.all([
+    csv(serverFile(year, month)),
+    payrollRows ? Promise.resolve(payrollRows) : csv(payrollFile(year, month)),
+  ])
+  const payrollKeys = new Set(sourceRows.map((row) => String(row['Matrícula'] ?? '')))
   const grouped = new Map()
   for (const row of serverRows) {
     const key = String(row['Matrícula'] ?? '')
@@ -200,6 +203,29 @@ const payrollLotacaoMap = async (year, month) => {
     if (row['Lotação']) grouped.get(key).add(row['Lotação'])
   }
   return new Map([...grouped].map(([key, values]) => [key, values.size === 1 ? [...values][0] : null]))
+}
+
+const thirteenthLotacaoMap = async (payrollRows, year) => {
+  const payrollKeys = new Set(payrollRows.map((row) => String(row['Matrícula'] ?? '')))
+  const latestByPerson = new Map()
+  const sourceMonths = new Set()
+
+  // Usa dezembro do ano selecionado como primeira referência. Quando essa
+  // competência ainda não foi publicada, busca o registro mais recente de
+  // cada matrícula nos meses anteriores do mesmo ano.
+  for (let month = 12; month >= 1; month -= 1) {
+    const rows = await csv(serverFile(year, month))
+    for (const row of rows) {
+      const key = String(row['Matrícula'] ?? '')
+      const lotacao = row['Lotação']
+      if (payrollKeys.has(key) && lotacao && !latestByPerson.has(key)) {
+        latestByPerson.set(key, lotacao)
+        sourceMonths.add(month)
+      }
+    }
+  }
+
+  return { lots: latestByPerson, sourceMonths: [...sourceMonths] }
 }
 
 const paginate = (rows, query) => {
@@ -723,12 +749,16 @@ app.get('/api/payroll', async (req, res, next) => {
     const isThirteenth = month === 13
     const file = isThirteenth ? thirteenthFile(year) : payrollFile(year, month)
     const sourceRows = await csv(file)
-    const lots = isThirteenth ? null : await payrollLotacaoMap(year, month)
+    // O arquivo do 13º não traz lotação. Cruzamos as matrículas com o cadastro
+    // funcional do ano selecionado, priorizando dezembro e fazendo fallback
+    // para o último mês disponível no mesmo ano.
+    const thirteenthLots = isThirteenth ? await thirteenthLotacaoMap(sourceRows, year) : null
+    const lots = isThirteenth ? thirteenthLots.lots : await payrollLotacaoMap(year, month)
     const rows = sourceRows.map((row) => ({
       matricula: String(row['Matrícula'] ?? ''),
       nome: row['Nome'] ?? '',
       cargo: row['Cargo'] ?? '',
-      lotacao: lots?.get(String(row['Matrícula'] ?? '')) ?? 'Lotação não identificada',
+      lotacao: lots.get(String(row['Matrícula'] ?? '')) ?? 'Lotação não identificada',
       vencimento: number(row['Venc. Referência']),
       gratificacoes: number(row['Gratificações']),
       gratificacoesPessoais: number(row['Gratif. Pessoais']),
@@ -806,7 +836,13 @@ app.get('/api/payroll', async (req, res, next) => {
       totals.history = await historyCache.get(cacheKey)
     } else totals.history = []
     const filename = path.basename(file)
-    res.json({ status: rows.length ? 'available' : 'empty', year, month, isThirteenth, options, totals, downloadUrl: `/files/${isThirteenth ? 'thirteenth' : 'payroll'}/${year}/${filename}`, ...paginate(filtered, req.query) })
+    const lotacaoReference = isThirteenth ? {
+      year,
+      latestMonth: Math.max(0, ...thirteenthLots.sourceMonths),
+      matched: filtered.filter((row) => row.lotacao !== 'Lotação não identificada').length,
+      unmatched: filtered.filter((row) => row.lotacao === 'Lotação não identificada').length,
+    } : null
+    res.json({ status: rows.length ? 'available' : 'empty', year, month, isThirteenth, lotacaoReference, options, totals, downloadUrl: `/files/${isThirteenth ? 'thirteenth' : 'payroll'}/${year}/${filename}`, ...paginate(filtered, req.query) })
   } catch (error) { next(error) }
 })
 

@@ -13,6 +13,7 @@ export default defineConfig(({ command }) => ({
   resolve: { alias: { '@': path.resolve(here, 'src') } },
   server: {
     port: 5173,
+    strictPort: true,
     ...(cloudflareDevelopment ? { allowedHosts: ['assets.local'] } : {}),
     ...(cloudflareDevelopment ? {} : {
       proxy: {
