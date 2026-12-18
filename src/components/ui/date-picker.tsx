@@ -19,7 +19,7 @@ function DatePicker({ value, onValueChange, placeholder = "Escolha uma data", di
 function DateRangePicker({ value, onValueChange, placeholder = "Escolha um período", disabled, className, ariaLabel }: DateRangePickerProps) {
   const [open, setOpen] = React.useState(false)
   const label = value?.from ? value.to ? `${format(value.from, "dd/MM/yyyy")} – ${format(value.to, "dd/MM/yyyy")}` : format(value.from, "dd/MM/yyyy") : placeholder
-  return <Popover open={open} onOpenChange={setOpen}><PopoverTrigger asChild><Button type="button" variant="outline" disabled={disabled} aria-label={ariaLabel} className={cn("ui-date-picker-trigger", className)}><CalendarIcon data-icon="inline-start" aria-hidden="true"/><span>{label}</span></Button></PopoverTrigger><PopoverContent align="start" className="ui-date-picker-popover"><Calendar mode="range" selected={value} onSelect={(range) => { onValueChange(range); if (range?.from && range.to) setOpen(false) }} locale={ptBR} numberOfMonths={2} autoFocus/></PopoverContent></Popover>
+  return <Popover open={open} onOpenChange={setOpen}><PopoverTrigger asChild><Button type="button" variant="outline" disabled={disabled} aria-label={ariaLabel} className={cn("ui-date-picker-trigger", className)}><CalendarIcon data-icon="inline-start" aria-hidden="true"/><span>{label}</span></Button></PopoverTrigger><PopoverContent align="start" side="bottom" sideOffset={6} collisionPadding={12} avoidCollisions className="ui-date-picker-popover ui-date-range-popover"><Calendar mode="range" selected={value} onSelect={(range) => { onValueChange(range); if (range?.from && range.to) setOpen(false) }} locale={ptBR} numberOfMonths={1} autoFocus/></PopoverContent></Popover>
 }
 
 export { DatePicker, DateRangePicker }
