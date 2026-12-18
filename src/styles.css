@@ -1344,3 +1344,11 @@ button,a,input,select{transition:box-shadow .2s,transform .2s,background .2s}but
 .people-details-dashboard .people-allocation-table{min-width:0!important;table-layout:fixed}
 .people-details-dashboard .people-allocation-table tbody th{background:var(--surface)!important;color:var(--ink)!important;font:650 12px/1.35 'Manrope',sans-serif!important;letter-spacing:normal!important;text-transform:none!important}
 @media(max-width:680px){.people-list-sheet{width:100vw!important;max-width:100vw!important}.people-list-sheet-header{padding:24px 18px 16px}.people-list-sheet-body{padding:16px 18px 24px}.people-list-table{font-size:13px}.people-list-table th,.people-list-table td{padding:10px 8px}.people-details-dashboard .people-allocation-table{min-width:520px!important}}
+/* Filtros em uma única faixa larga e tabela integrada à rolagem da página. */
+.people-dashboard .dashboard-filters{grid-template-columns:minmax(105px,.72fr) minmax(120px,.84fr) minmax(180px,1.35fr) minmax(135px,1fr) minmax(150px,1.12fr) minmax(135px,1fr) auto;align-items:end;gap:10px}
+.people-dashboard .dashboard-filter-actions{grid-column:auto;align-self:end;justify-self:end;padding:0}
+.people-dashboard .dashboard-filter-actions button{white-space:nowrap}
+.records-panel .table-scroll-area-no-y [data-slot="scroll-area-viewport"]{height:auto!important;max-height:none!important;overflow-y:hidden!important;overscroll-behavior-y:auto}
+@media(max-width:1100px){.people-dashboard .dashboard-filters{grid-template-columns:repeat(3,minmax(0,1fr))}.people-dashboard .dashboard-filter-actions{grid-column:1/-1;justify-self:end}}
+@media(max-width:680px){.people-dashboard .dashboard-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.people-dashboard .dashboard-filters .search-field{grid-column:1/-1}.people-dashboard .dashboard-filter-actions{grid-column:1/-1;justify-self:end}}
+@media(max-width:430px){.people-dashboard .dashboard-filters{grid-template-columns:1fr}.people-dashboard .dashboard-filters .search-field{grid-column:auto}.people-dashboard .dashboard-filter-actions{grid-column:1;justify-self:end}}

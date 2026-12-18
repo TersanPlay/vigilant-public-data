@@ -4,9 +4,9 @@ import * as React from "react"
 import { cn } from "cn"
 import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area"
 
-function Table({ className, scrollAreaLabel = "Tabela de dados. Use as teclas de seta para percorrer as colunas.", ...props }: React.ComponentProps<"table"> & { scrollAreaLabel?: string }) {
+function Table({ className, scrollAreaLabel = "Tabela de dados. Use as teclas de seta para percorrer as colunas.", disableVerticalScroll = false, ...props }: React.ComponentProps<"table"> & { scrollAreaLabel?: string; disableVerticalScroll?: boolean }) {
   return (
-    <ScrollArea data-slot="table-container" className="table-scroll-area" viewportTabIndex={0} viewportLabel={scrollAreaLabel} viewportKeyboardScroll>
+    <ScrollArea data-slot="table-container" className={cn("table-scroll-area", disableVerticalScroll && "table-scroll-area-no-y")} viewportTabIndex={0} viewportLabel={scrollAreaLabel} viewportKeyboardScroll>
       <table
         data-slot="table"
         className={cn("w-full caption-bottom text-sm", className)}
