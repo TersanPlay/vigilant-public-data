@@ -214,9 +214,12 @@ const filterRows = (rows, query) => {
   const cargo = normalize(query.cargo)
   const lotacao = normalize(query.lotacao)
   const vinculo = normalize(query.vinculo)
+  const movement = ['admissions', 'departures'].includes(query.movement) ? query.movement : ''
+  const movementPeriod = `${integer(query.year, 2026, 2015, 2026)}-${String(integer(query.month, 11, 1, 12)).padStart(2, '0')}`
   return rows.filter((row) => {
     const haystack = normalize(`${row.nome} ${row.matricula} ${row.cargo} ${row.lotacao ?? ''}`)
-    return (!q || haystack.includes(q)) && (!cargo || normalize(row.cargo) === cargo) && (!lotacao || normalize(row.lotacao) === lotacao) && (!vinculo || normalize(row.vinculo) === vinculo)
+    const movementDate = movement === 'admissions' ? row.admissao : movement === 'departures' ? row.demissao : ''
+    return (!q || haystack.includes(q)) && (!cargo || normalize(row.cargo) === cargo) && (!lotacao || normalize(row.lotacao) === lotacao) && (!vinculo || normalize(row.vinculo) === vinculo) && (!movement || (typeof movementDate === 'string' && movementDate.slice(0, 7) === movementPeriod))
   })
 }
 const distinctPeople = (rows) => {
