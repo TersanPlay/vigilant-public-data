@@ -95,7 +95,7 @@ Cada atualização enviada à branch `main` inicia um novo build e publica o Wor
 
 Para testar localmente com o runtime Cloudflare, use `npm run dev:cloudflare`. O desenvolvimento habitual com Express continua disponível em `npm run dev`.
 
-Os dados incluídos no build são retratos dos CSVs versionados no repositório. A publicação não atualiza esses arquivos a partir da fonte oficial automaticamente.
+Os CSVs locais e os ativos estáticos seguem como contingência. A arquitetura híbrida com D1 e R2, migrações, sincronização segura e observabilidade está descrita em [docs/ARQUITETURA_DADOS_HIBRIDA.md](docs/ARQUITETURA_DADOS_HIBRIDA.md). A carga remota de dados exige provisionar os bindings e executar `npm run datasets:sync -- --apply` com credenciais configuradas fora do repositório.
 
 ## Dados e fontes
 

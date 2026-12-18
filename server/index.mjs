@@ -1,13 +1,18 @@
 import express from 'express'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { parse } from 'csv-parse/sync'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { getActiveDatasetVersion, hasDatasetFile, readDatasetRows, readMonthlyMetrics } from './d1-dataset-store.mjs'
+import { advanceProgressiveList } from './progressive-list.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(here, '..')
 const app = express()
 const port = Number(process.env.PORT || 4174)
+const requestContext = new AsyncLocalStorage()
+const maxSaplRequestBudgetUnits = 32
 let datasetAssetFetcher = null
 let serverDatasetBundlePromise = null
 
@@ -17,6 +22,15 @@ export const setDatasetAssetFetcher = (fetcher) => {
   datasetAssetFetcher = typeof fetcher === 'function' ? fetcher : null
 }
 
+export const runWithWorkerRequestContext = (request, callback, waitUntil) => requestContext.run({
+  saplRequests: 0,
+  saplBudgetUnits: 0,
+  saplCacheHits: 0,
+  saplCacheStale: 0,
+  origin: new URL(request.url).origin,
+  waitUntil: typeof waitUntil === 'function' ? waitUntil : null,
+}, callback)
+
 const collections = {
   payroll: path.join(root, 'Folha-de-pagamento_2015-2026_CSV'),
   thirteenth: path.join(root, 'Folha-de-pagamento_13o_2015-2026_CSV'),
@@ -24,6 +38,12 @@ const collections = {
 }
 
 const cache = new Map()
+const maxCachedSourceFiles = 32
+const cacheSourceText = (key, entry) => {
+  if (cache.has(key)) cache.delete(key)
+  while (cache.size >= maxCachedSourceFiles) cache.delete(cache.keys().next().value)
+  cache.set(key, entry)
+}
 const historyCache = new Map()
 const cabinetHistoryCache = new Map()
 const qddExecutionCache = new Map()
@@ -87,6 +107,14 @@ const datasetAssetPath = (file) => {
 }
 
 const datasetExists = async (file) => {
+  for (const [collection, base] of Object.entries(collections)) {
+    const relativePath = path.relative(base, file)
+    if (relativePath && !relativePath.startsWith('..') && !path.isAbsolute(relativePath)) {
+      const exists = await hasDatasetFile({ collection, relativePath })
+      if (exists !== null) return exists
+      break
+    }
+  }
   const assetPath = datasetAssetPath(file)
   if (datasetAssetFetcher && assetPath) {
     if (isServerDataset(file)) {
@@ -109,24 +137,32 @@ const text = async (file) => {
       const bundle = await readServerDatasetBundle()
       const value = bundle.files?.[serverDatasetKey(file)]
       if (typeof value !== 'string') throw new Error(`Arquivo de dados não encontrado: ${path.basename(file)}`)
-      cache.set(file, { mtime: 0, value })
+      cacheSourceText(file, { mtime: 0, value })
       return value
     }
     const response = await datasetAssetFetcher(assetPath)
     if (!response.ok || response.headers.get('content-type')?.includes('text/html')) throw new Error(`Arquivo de dados não encontrado: ${path.basename(file)}`)
     const value = await response.text()
-    cache.set(file, { mtime: 0, value })
+    cacheSourceText(file, { mtime: 0, value })
     return value
   }
   const stat = await fs.stat(file)
   const hit = cache.get(file)
   if (hit?.mtime === stat.mtimeMs) return hit.value
   const value = await fs.readFile(file, 'utf8')
-  cache.set(file, { mtime: stat.mtimeMs, value })
+  cacheSourceText(file, { mtime: stat.mtimeMs, value })
   return value
 }
 
 const csv = async (file) => {
+  for (const [collection, base] of Object.entries(collections)) {
+    const relativePath = path.relative(base, file)
+    if (relativePath && !relativePath.startsWith('..') && !path.isAbsolute(relativePath)) {
+      const rows = await readDatasetRows({ collection, relativePath })
+      if (rows !== null) return rows
+      break
+    }
+  }
   const raw = await text(file)
   if (raw.trim() === 'A' || !raw.trim()) return []
   return parse(raw, { columns: true, skip_empty_lines: true, bom: true, relax_quotes: true })
@@ -207,10 +243,42 @@ const sendCsv = (res, filename, columns, rows) => {
 }
 
 app.disable('x-powered-by')
+app.use((req, _res, next) => {
+  const inherited = requestContext.getStore()
+  requestContext.run({
+    ...inherited,
+    saplRequests: 0,
+    saplBudgetUnits: inherited?.saplBudgetUnits ?? 0,
+    saplCacheHits: inherited?.saplCacheHits ?? 0,
+    saplCacheStale: inherited?.saplCacheStale ?? 0,
+    origin: inherited?.origin ?? `${req.protocol}://${req.get('host')}`,
+    waitUntil: inherited?.waitUntil ?? null,
+  }, next)
+})
 app.use((_, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
   res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'")
+  next()
+})
+app.use((req, res, next) => {
+  const startedAt = Date.now()
+  res.on('finish', () => {
+    if (!req.path.startsWith('/api/')) return
+    const requestMetrics = requestContext.getStore()
+    console.log(JSON.stringify({
+      event: 'http_request',
+      route: req.path,
+      method: req.method,
+      status: res.statusCode,
+      duration_ms: Date.now() - startedAt,
+      sapl_requests: requestMetrics?.saplRequests ?? 0,
+      sapl_budget_units: requestMetrics?.saplBudgetUnits ?? 0,
+      sapl_cache_hits: requestMetrics?.saplCacheHits ?? 0,
+      sapl_cache_stale: requestMetrics?.saplCacheStale ?? 0,
+      dataset_snapshot_at: process.env.DATASET_SNAPSHOT_AT ?? null,
+    }))
+  })
   next()
 })
 
@@ -631,8 +699,9 @@ app.get('/api/qdd-execution/:year/records/:id', async (req, res, next) => {
 
 app.get('/api/meta', async (_req, res, next) => {
   try {
+    const activeVersion = await getActiveDatasetVersion()
     const updatedAt = datasetAssetFetcher
-      ? process.env.DATASET_SNAPSHOT_AT || null
+      ? activeVersion?.snapshot_at || process.env.DATASET_SNAPSHOT_AT || null
       : new Date(Math.max(...(await Promise.all(Object.values(collections).map((dir) => fs.stat(dir)))).map((item) => item.mtimeMs))).toISOString()
     res.json({
       range: { from: 2015, to: 2026 },
@@ -714,9 +783,12 @@ app.get('/api/payroll', async (req, res, next) => {
     if (req.query.format === 'csv') return sendCsv(res, `folha-${year}-${String(month).padStart(2, '0')}.csv`, [['nome','Nome'],['matricula','Matrícula'],['cargo','Cargo'],['lotacao','Setor'],['vinculo','Vínculo'],['vencimento','Vencimento de referência'],['gratificacoes','Gratificações'],['gratificacoesPessoais','Gratificações pessoais'],['auxilios','Auxílios'],['ferias','Férias'],['redutor','Redutor constitucional'],['descontos','Descontos legais'],['liquido','Remuneração líquida']], filtered)
     if (req.query.history === 'true') {
       const monthCount = 12
-      const cacheKey = `payroll-history-${year}-${monthCount}`
+      const activeVersion = datasetAssetFetcher ? await getActiveDatasetVersion() : null
+      const cacheKey = `payroll-history-${year}-${monthCount}-${activeVersion?.id ?? 'assets'}`
       if (!historyCache.has(cacheKey)) historyCache.set(cacheKey, datasetAssetFetcher
-        ? readPreparedHistory(preparedPayrollHistoryPath).then((bundle) => (bundle?.months ?? []).filter((entry) => entry.year === year))
+        ? (activeVersion
+          ? readMonthlyMetrics({ collection: 'payroll', year, month: 12, exactYear: true }).then((metrics) => metrics ?? readPreparedHistory(preparedPayrollHistoryPath).then((bundle) => (bundle?.months ?? []).filter((entry) => entry.year === year)))
+          : readPreparedHistory(preparedPayrollHistoryPath).then((bundle) => (bundle?.months ?? []).filter((entry) => entry.year === year)))
         : Promise.all(Array.from({ length: monthCount }, async (_, index) => {
         const currentMonth = index + 1
         const monthRows = await csv(payrollFile(year, currentMonth))
@@ -748,9 +820,12 @@ app.get('/api/servers', async (req, res, next) => {
       vinculo: row['Vinculo'] ?? '', admissao: row['Data de Admissão'] ?? '', demissao: row['Data de Demissão'] ?? '',
     }))
     const historyMonthCount = (year - 2015) * 12 + month
-    const historyCacheKey = `servers-history-${year}-${month}`
+    const activeVersion = datasetAssetFetcher ? await getActiveDatasetVersion() : null
+    const historyCacheKey = `servers-history-${year}-${month}-${activeVersion?.id ?? 'assets'}`
     if (req.query.history === 'true' && !historyCache.has(historyCacheKey)) historyCache.set(historyCacheKey, datasetAssetFetcher
-      ? readPreparedHistory(preparedServerHistoryPath).then((bundle) => (bundle?.months ?? []).slice(0, historyMonthCount))
+      ? (activeVersion
+        ? readMonthlyMetrics({ collection: 'servers', year, month }).then((metrics) => metrics ?? readPreparedHistory(preparedServerHistoryPath).then((bundle) => (bundle?.months ?? []).slice(0, historyMonthCount)))
+        : readPreparedHistory(preparedServerHistoryPath).then((bundle) => (bundle?.months ?? []).slice(0, historyMonthCount)))
       : Promise.all(Array.from({ length: historyMonthCount }, async (_, index) => {
           const currentYear = 2015 + Math.floor(index / 12)
           const currentMonth = index % 12 + 1
@@ -806,20 +881,107 @@ const representativeCoreCache = new Map()
 const representativeProfileInFlight = new Map()
 const representativeDataDirectory = path.join(root, '.cache', 'sapl')
 const representativeProfileTtl = 15 * 60 * 1000
-const representativeProfileVersion = 5
+const representativeProfileVersion = 7
 const legislationCache = new Map()
 let legislationSourceSnapshot = null
 let legislationSourceInFlight = null
 const SAPL_API = 'https://sapl.parauapebas.pa.leg.br/api/'
 const SAPL_ORIGIN = 'https://sapl.parauapebas.pa.leg.br'
 
+const saplCacheKey = async (target, origin, stale = false) => {
+  const bytes = new TextEncoder().encode(target.toString())
+  const digest = await crypto.subtle.digest('SHA-256', bytes)
+  const key = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+  const url = new URL(`/__edge-cache/sapl/${key}`, origin)
+  if (stale) url.searchParams.set('stale', '1')
+  return new Request(url, { method: 'GET' })
+}
+
+const acquireSaplBudgetLock = async (context) => {
+  if (!context) return { reserve: () => true, release: () => {} }
+  const previous = context.saplBudgetLock ?? Promise.resolve()
+  let unlock
+  const gate = new Promise((resolve) => { unlock = resolve })
+  context.saplBudgetLock = previous.then(() => gate)
+  await previous
+  return {
+    reserve(units) {
+      if (context.saplBudgetUnits + units > maxSaplRequestBudgetUnits) return false
+      context.saplBudgetUnits += units
+      return true
+    },
+    release() { unlock() },
+  }
+}
+
+const readCachedSaplPage = async (cache, key) => {
+  if (!cache) return null
+  try {
+    const response = await cache.match(key)
+    return response ? await response.json() : null
+  } catch { return null }
+}
+
 async function saplJson(url) {
   const target = new URL(url)
   if (target.hostname !== 'sapl.parauapebas.pa.leg.br') throw new Error('Origem SAPL inválida')
   if (target.protocol === 'http:') target.protocol = 'https:'
-  const response = await fetch(target, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(15000) })
-  if (!response.ok) throw new Error(`SAPL respondeu com status ${response.status}`)
-  return response.json()
+
+  const context = requestContext.getStore()
+  const isWorker = process.env.CLOUDFLARE_WORKER === '1'
+  const workerCache = isWorker ? globalThis.caches?.default : null
+  const cacheOrigin = context?.origin ?? 'https://vigilant-public-data.tersandropbs.workers.dev'
+  const freshKey = workerCache ? await saplCacheKey(target, cacheOrigin) : null
+  const staleKey = workerCache ? await saplCacheKey(target, cacheOrigin, true) : null
+  const budgetLock = isWorker ? await acquireSaplBudgetLock(context) : null
+  if (isWorker && !budgetLock.reserve(1)) {
+    budgetLock.release()
+    throw new Error('SAPL request budget exceeded for this Worker invocation')
+  }
+  const freshValue = await readCachedSaplPage(workerCache, freshKey)
+  if (freshValue !== null) {
+    if (context) context.saplCacheHits = (context.saplCacheHits ?? 0) + 1
+    budgetLock?.release()
+    return freshValue
+  }
+
+  const useStalePage = async (reason) => {
+    const staleValue = await readCachedSaplPage(workerCache, staleKey)
+    if (staleValue !== null) {
+      if (context) context.saplCacheStale = (context.saplCacheStale ?? 0) + 1
+      console.warn(JSON.stringify({ event: 'sapl_page_stale_cache_used', path: target.pathname, reason }))
+      return staleValue
+    }
+    return null
+  }
+
+  if (isWorker && budgetLock && !budgetLock.reserve(workerCache ? 3 : 1)) {
+    budgetLock.release()
+    throw new Error('SAPL request budget exceeded for this Worker invocation')
+  }
+  if (isWorker && context) context.saplRequests += 1
+  budgetLock?.release()
+
+  try {
+    const response = await fetch(target, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(10000) })
+    if (!response.ok) throw new Error(`SAPL respondeu com status ${response.status}`)
+    const body = await response.text()
+    const value = JSON.parse(body)
+    if (workerCache && freshKey && staleKey) {
+      const headers = { 'content-type': 'application/json; charset=utf-8' }
+      const freshResponse = new Response(body, { headers: { ...headers, 'cache-control': 'public, max-age=0, s-maxage=300' } })
+      const staleResponse = new Response(body, { headers: { ...headers, 'cache-control': 'public, max-age=0, s-maxage=86400' } })
+      const writes = Promise.all([workerCache.put(freshKey, freshResponse), workerCache.put(staleKey, staleResponse)])
+        .catch((error) => console.warn(JSON.stringify({ event: 'sapl_page_cache_write_failed', path: target.pathname, message: String(error?.message ?? error).slice(0, 200) })))
+      if (context?.waitUntil) context.waitUntil(writes)
+      else await writes
+    }
+    return value
+  } catch (error) {
+    const staleValue = await useStalePage(error?.message ?? 'fetch_failed')
+    if (staleValue !== null) return staleValue
+    throw error
+  }
 }
 
 async function saplList(endpoint, filters = {}, expand = '') {
@@ -847,6 +1009,22 @@ async function saplList(endpoint, filters = {}, expand = '') {
   return rows
 }
 
+async function saplListByMatterIds(endpoint, matterIds, filters = {}, expand = '') {
+  const uniqueIds = [...new Set(matterIds.map(Number).filter(Number.isSafeInteger))]
+  const batches = []
+  for (let offset = 0; offset < uniqueIds.length; offset += 40) batches.push(uniqueIds.slice(offset, offset + 40))
+  const results = []
+  for (let offset = 0; offset < batches.length; offset += 3) {
+    const page = await Promise.all(batches.slice(offset, offset + 3).map((ids) => saplList(
+      endpoint,
+      { ...filters, materia__in: ids.join(',') },
+      expand,
+    )))
+    results.push(...page.flat())
+  }
+  return results
+}
+
 const withinDates = (value, start, end) => {
   const date = String(value ?? '').slice(0, 10)
   return /^\d{4}-\d{2}-\d{2}$/.test(date) && date >= start && date <= end
@@ -870,6 +1048,100 @@ const saplMatterUrl = (value) => { const id = asRelationId(value); return id > 0
 const saplNormUrl = (value) => { const id = asRelationId(value); return id > 0 ? `${SAPL_ORIGIN}/norma/${id}` : `${SAPL_ORIGIN}/norma/pesquisar` }
 const saplSessionUrl = (value) => { const id = asRelationId(value); return id > 0 ? `${SAPL_ORIGIN}/sessao/${id}/resumo` : `${SAPL_ORIGIN}/sessao/pesquisar-sessao` }
 const legislationRecordUrl = (item) => apiOrPageUrl(item.link_detail_backend) || `${SAPL_ORIGIN}/norma/${item.id}`
+const legislationProgressCachePath = '/__edge-cache/legislation-source-v1'
+
+const reserveSaplBudgetUnits = async (units) => {
+  const context = requestContext.getStore()
+  if (process.env.CLOUDFLARE_WORKER !== '1' || !context) return true
+  const lock = await acquireSaplBudgetLock(context)
+  const reserved = lock.reserve(units)
+  lock.release()
+  return reserved
+}
+
+const readLegislationProgress = async (cache, key) => {
+  if (!(await reserveSaplBudgetUnits(1))) throw new Error('SAPL request budget exceeded for this Worker invocation')
+  return readCachedSaplPage(cache, key)
+}
+
+const persistLegislationProgress = async (cache, key, checkpoint) => {
+  if (!(await reserveSaplBudgetUnits(1))) throw new Error('SAPL request budget exceeded for this Worker invocation')
+  const response = new Response(JSON.stringify(checkpoint), {
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=0, s-maxage=86400' },
+  })
+  const write = cache.put(key, response).catch((error) => {
+    console.warn(JSON.stringify({ event: 'legislation_progress_cache_write_failed', message: String(error?.message ?? error).slice(0, 200) }))
+  })
+  const context = requestContext.getStore()
+  if (context?.waitUntil) context.waitUntil(write)
+  else await write
+}
+
+const legislationRelationsFromRows = (normaRows) => {
+  const typeMap = new Map()
+  const subjectMap = new Map()
+  const authorRows = []
+  for (const item of normaRows) {
+    const itemType = item.tipo && typeof item.tipo === 'object' ? item.tipo : null
+    if (itemType?.id !== undefined) typeMap.set(Number(itemType.id), itemType)
+    for (const author of Array.isArray(item.autores) ? item.autores : []) {
+      if (author && typeof author === 'object' && author.id !== undefined) authorRows.push({ norma: { id: item.id }, autor: author })
+    }
+    for (const subject of Array.isArray(item.assuntos) ? item.assuntos : []) {
+      if (subject && typeof subject === 'object' && subject.id !== undefined) subjectMap.set(Number(subject.id), subject)
+    }
+  }
+  return { typeRows: [...typeMap.values()], authorRows, subjectRows: [...subjectMap.values()] }
+}
+
+const loadLegislationSourceSnapshot = async () => {
+  const cache = process.env.CLOUDFLARE_WORKER === '1' ? globalThis.caches?.default : null
+  if (!cache) {
+    const [typeRows, authorRows, subjectRows, normaRows] = await Promise.all([
+      saplList('norma/tiponormajuridica/', { page_size: 100 }, ''),
+      saplList('norma/autorianorma/', { page_size: 100 }, 'autor'),
+      saplList('norma/assuntonorma/', { page_size: 100 }, ''),
+      saplList('norma/normajuridica/', { o: '-ano,-data,-numero' }, 'tipo,materia,assuntos,autores'),
+    ])
+    return { complete: true, snapshot: { time: Date.now(), typeRows, authorRows, subjectRows, normaRows } }
+  }
+
+  const origin = requestContext.getStore()?.origin ?? 'https://vigilant-public-data.tersandropbs.workers.dev'
+  const progressKey = new Request(new URL(legislationProgressCachePath, origin), { method: 'GET' })
+  const cachedProgress = await readLegislationProgress(cache, progressKey)
+  const isFreshComplete = cachedProgress?.complete && Date.now() - Number(cachedProgress.completedAt) < 5 * 60 * 1000
+  if (isFreshComplete) {
+    const normaRows = cachedProgress.rows ?? []
+    return { complete: true, snapshot: { time: Number(cachedProgress.completedAt), ...legislationRelationsFromRows(normaRows), normaRows } }
+  }
+
+  const checkpoint = cachedProgress && !cachedProgress.complete ? cachedProgress : null
+  const listUrl = new URL('norma/normajuridica/', SAPL_API)
+  listUrl.searchParams.set('o', '-ano,-data,-numero')
+  listUrl.searchParams.set('page_size', '100')
+  listUrl.searchParams.set('expand', 'tipo,materia,assuntos,autores')
+  const advanced = await advanceProgressiveList(checkpoint, async (pageNumber) => {
+    const pageUrl = new URL(listUrl)
+    if (pageNumber > 1) pageUrl.searchParams.set('page', String(pageNumber))
+    return saplJson(pageUrl.toString())
+  }, { maxPages: 7 })
+  const nextCheckpoint = {
+    ...advanced.checkpoint,
+    complete: advanced.complete,
+    updatedAt: Date.now(),
+    completedAt: advanced.complete ? Date.now() : null,
+  }
+  await persistLegislationProgress(cache, progressKey, nextCheckpoint)
+  if (!advanced.complete) {
+    return {
+      complete: false,
+      progress: { loadedPages: Math.max(0, nextCheckpoint.nextPage - 1), totalPages: Number(nextCheckpoint.totalPages) || null },
+    }
+  }
+
+  const normaRows = nextCheckpoint.rows
+  return { complete: true, snapshot: { time: Date.now(), ...legislationRelationsFromRows(normaRows), normaRows } }
+}
 
 app.get('/api/legislation', async (req, res, next) => {
   try {
@@ -890,16 +1162,15 @@ app.get('/api/legislation', async (req, res, next) => {
     if (hit && Date.now() - hit.time < 90000) return res.json(hit.value)
 
     if (!legislationSourceSnapshot || Date.now() - legislationSourceSnapshot.time > 5 * 60 * 1000) {
-      if (!legislationSourceInFlight) legislationSourceInFlight = Promise.all([
-        saplList('norma/tiponormajuridica/', { page_size: 100 }, ''),
-        saplList('norma/autorianorma/', { page_size: 100 }, 'autor'),
-        saplList('norma/assuntonorma/', { page_size: 100 }, ''),
-        saplList('norma/normajuridica/', { o: '-ano,-data,-numero' }, 'tipo,materia,assuntos,autores'),
-      ]).then(([typeRows, authorRows, subjectRows, normaRows]) => {
-        legislationSourceSnapshot = { time: Date.now(), typeRows, authorRows, subjectRows, normaRows }
-        return legislationSourceSnapshot
+      if (!legislationSourceInFlight) legislationSourceInFlight = loadLegislationSourceSnapshot().then((loaded) => {
+        if (loaded.complete) legislationSourceSnapshot = loaded.snapshot
+        return loaded
       }).finally(() => { legislationSourceInFlight = null })
-      await legislationSourceInFlight
+      const loaded = await legislationSourceInFlight
+      if (!loaded.complete) {
+        res.setHeader('Retry-After', '2')
+        return res.status(503).json({ status: 'unavailable', retryable: true, progress: loaded.progress, message: 'O acervo está sendo carregado em etapas para respeitar o limite da fonte oficial. A consulta será retomada automaticamente.' })
+      }
     }
     const { typeRows, authorRows, subjectRows, normaRows } = legislationSourceSnapshot
     const typeMap = new Map(typeRows.map((item) => [Number(item.id), item]))
@@ -970,7 +1241,14 @@ app.get('/api/legislation', async (req, res, next) => {
     }
     legislationCache.set(cacheKey, { time: Date.now(), value })
     res.json(value)
-  } catch (error) { next(error) }
+  } catch (error) {
+    const message = String(error?.message ?? error)
+    if (/SAPL request budget exceeded|Too many subrequests/i.test(message)) {
+      res.setHeader('Retry-After', '2')
+      return res.status(503).json({ status: 'unavailable', retryable: true, message: 'A consulta foi dividida para respeitar o limite da fonte oficial. Tente novamente em instantes.' })
+    }
+    next(error)
+  }
 })
 
 app.get('/api/legislation/:id', async (req, res, next) => {
@@ -1217,13 +1495,14 @@ app.get('/api/representatives/:id', async (req, res, next) => {
     const persistentProfilePath = path.join(representativeDataDirectory, `representative-${cacheKey}.json`)
     if (req.query.summary !== 'true') {
       const memoryHit = representativeProfileCache.get(cacheKey)
-      if (memoryHit && Date.now() - memoryHit.time < representativeProfileTtl) return res.json(memoryHit.value)
+      if (memoryHit && Date.now() - memoryHit.time < (memoryHit.ttl ?? representativeProfileTtl)) return res.json(memoryHit.value)
       let staleValue = null
       try {
         const persisted = JSON.parse(await fs.readFile(persistentProfilePath, 'utf8'))
         if (persisted.version === representativeProfileVersion && persisted.value?.activities && Number.isFinite(Number(persisted.syncedAt))) {
-          if (Date.now() - Number(persisted.syncedAt) < representativeProfileTtl) {
-            representativeProfileCache.set(cacheKey, { time: Number(persisted.syncedAt), value: persisted.value })
+          const persistedTtl = Number(persisted.ttl) || representativeProfileTtl
+          if (Date.now() - Number(persisted.syncedAt) < persistedTtl) {
+            representativeProfileCache.set(cacheKey, { time: Number(persisted.syncedAt), ttl: persistedTtl, value: persisted.value })
             return res.json(persisted.value)
           }
           staleValue = persisted.value
@@ -1259,9 +1538,17 @@ app.get('/api/representatives/:id', async (req, res, next) => {
       })
     }
     const sources = {}
+    let profileBudgetExhausted = false
     const readSource = async (name, action) => {
       try { const value = await action(); sources[name] = 'available'; return value }
-      catch { sources[name] = 'unavailable'; return [] }
+      catch (error) {
+        const message = String(error?.message ?? error)
+        const isBudgetExhausted = /SAPL request budget exceeded|Too many subrequests/i.test(message)
+        sources[name] = isBudgetExhausted ? 'partial' : 'unavailable'
+        profileBudgetExhausted ||= isBudgetExhausted
+        console.warn(JSON.stringify({ event: isBudgetExhausted ? 'sapl_source_query_budget_reached' : 'sapl_source_query_failed', source: name, message: message.slice(0, 240) }))
+        return []
+      }
     }
 
     const [authors, memberships, affiliationRecords, attendanceRecords, votes, speeches, boardMemberships] = await Promise.all([
@@ -1318,9 +1605,9 @@ app.get('/api/representatives/:id', async (req, res, next) => {
       .sort((a, b) => String(b.date).localeCompare(String(a.date)))
 
     const [tramitations, reportAssignments, attachments] = await Promise.all([
-      matterIds.length ? readSource('tramitacoes', () => saplList('materia/tramitacao/', { materia__in: matterIds.join(','), data_tramitacao__gte: termStart, data_tramitacao__lte: termEnd }, 'materia,unidade_tramitacao_local,unidade_tramitacao_destino,status')) : Promise.resolve([]),
+      matterIds.length ? readSource('tramitacoes', () => saplListByMatterIds('materia/tramitacao/', matterIds, { data_tramitacao__gte: termStart, data_tramitacao__lte: termEnd }, 'materia,unidade_tramitacao_local,unidade_tramitacao_destino,status')) : Promise.resolve([]),
       readSource('relatorias', () => saplList('materia/relatoria/', { parlamentar: id }, 'materia,comissao')),
-      matterIds.length ? readSource('documentos', () => saplList('materia/documentoacessorio/', { materia__in: matterIds.join(',') }, 'materia,tipo')) : Promise.resolve([]),
+      matterIds.length ? readSource('documentos', () => saplListByMatterIds('materia/documentoacessorio/', matterIds, {}, 'materia,tipo')) : Promise.resolve([]),
     ])
 
     const compositions = [...new Set(memberships.map((item) => item.composicao?.id).filter(Boolean))]
@@ -1497,18 +1784,23 @@ app.get('/api/representatives/:id', async (req, res, next) => {
         blocs,
       },
       sourceStatus: sources,
+      refreshInProgress: profileBudgetExhausted,
       synchronizedAt: new Date().toISOString(),
     }
     const synchronizedAt = Date.now()
-    representativeProfileCache.set(cacheKey, { time: synchronizedAt, value })
+    const cacheTtl = profileBudgetExhausted ? 500 : Object.values(sources).some((status) => status !== 'available') ? 60 * 1000 : representativeProfileTtl
+    representativeProfileCache.set(cacheKey, { time: synchronizedAt, ttl: cacheTtl, value })
     if (process.env.CLOUDFLARE_WORKER !== '1') {
       await fs.mkdir(representativeDataDirectory, { recursive: true })
       const tempPath = `${persistentProfilePath}.${process.pid}.tmp`
-      await fs.writeFile(tempPath, JSON.stringify({ version: representativeProfileVersion, syncedAt: synchronizedAt, value }), 'utf8')
+      await fs.writeFile(tempPath, JSON.stringify({ version: representativeProfileVersion, syncedAt: synchronizedAt, ttl: cacheTtl, value }), 'utf8')
       await fs.rename(tempPath, persistentProfilePath)
     }
     representativeProfileInFlight.delete(cacheKey)
-    if (!res.headersSent) res.json(value)
+    if (!res.headersSent) {
+      res.setHeader('x-public-data-completeness', Object.values(sources).every((status) => status === 'available') ? 'complete' : 'partial')
+      res.json(value)
+    }
   } catch (error) {
     if (profileCacheKey) {
       representativeProfileInFlight.delete(profileCacheKey)
@@ -1555,7 +1847,7 @@ if (process.env.CLOUDFLARE_WORKER !== '1') {
 }
 
 app.use((error, _req, res, _next) => {
-  console.error(error)
+  console.error(JSON.stringify({ event: 'api_request_failed', message: String(error?.message ?? error), stack: String(error?.stack ?? '').split('\n').slice(0, 4) }))
   res.status(500).json({ status: 'unavailable', error: 'Não foi possível consultar a fonte neste momento.' })
 })
 

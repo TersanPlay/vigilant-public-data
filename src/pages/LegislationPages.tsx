@@ -136,7 +136,26 @@ function LegislationPage() {
   }, [page, debouncedQuery, type, year, number, author, subject, origin, vigency, dateRange])
   useEffect(() => {
     const controller = new AbortController(); setLoading(true); setError('')
-    fetch(`/api/legislation?${params}`, { signal: controller.signal }).then(async (response) => { if (!response.ok) throw new Error(); return response.json() as Promise<LegislationResults> }).then((result) => { if (!controller.signal.aborted) setData(result) }).catch((cause: Error) => { if (cause.name !== 'AbortError') setError('Não foi possível consultar as normas no SAPL. Tente novamente mais tarde.') }).finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    const loadResults = async () => {
+      for (let attempt = 0; attempt < 20 && !controller.signal.aborted; attempt += 1) {
+        const response = await fetch(`/api/legislation?${params}`, { signal: controller.signal })
+        if (response.status === 503) {
+          const result = await response.json().catch(() => null) as { retryable?: boolean } | null
+          if (result?.retryable && attempt < 19) {
+            const retryAfter = Number(response.headers.get('Retry-After'))
+            const delay = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(10, retryAfter) * 1000 : 2000
+            await new Promise((resolve) => window.setTimeout(resolve, delay))
+            continue
+          }
+        }
+        if (!response.ok) throw new Error('Não foi possível consultar as normas no SAPL.')
+        const result = await response.json() as LegislationResults
+        if (!controller.signal.aborted) setData(result)
+        return
+      }
+      if (!controller.signal.aborted) throw new Error('A consulta ao acervo está demorando. Tente novamente em instantes.')
+    }
+    loadResults().catch((cause: Error) => { if (cause.name !== 'AbortError' && !controller.signal.aborted) setError(cause.message || 'Não foi possível consultar as normas no SAPL. Tente novamente mais tarde.') }).finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
   }, [params, retryRequest])
   useEffect(() => {

@@ -10,6 +10,7 @@
     "prebuild": "node scripts/prepare-cloudflare-data.mjs",
     "build": "tsc -b && vite build",
     "deploy:cloudflare": "cf deploy --prebuilt",
+    "datasets:sync": "node scripts/sync-public-datasets.mjs",
     "start": "node server/index.mjs",
     "check": "tsc -b --pretty false"
   },

@@ -33,7 +33,7 @@ type PoliticalProfile = {
   party: { name: string; acronym: string; startDate: string; endDate: string | null } | null
   synchronizedAt?: string
   activities: Record<string, PoliticalRecord[]>
-  sourceStatus: Record<string, 'available' | 'unavailable' | 'loading'>
+  sourceStatus: Record<string, 'available' | 'unavailable' | 'loading' | 'partial'>
 }
 type CabinetStaffPerson = { name: string; role: string; function: string; employmentType: string; admissionDate: string; dismissalDate: string }
 type CabinetStaffSnapshot = { year: number; month: number; count: number | null; status: 'available' | 'no-roster' | 'empty-export'; staff: CabinetStaffPerson[] }
@@ -275,7 +275,10 @@ function RepresentativePage({ id }: { id: number }) {
     if (matterRecords && authorshipFilter === 'coauthor' && record.firstAuthor !== false) return false
     return true
   })
-  const sourceStatus = (key: string) => profile?.sourceStatus[key] as 'available' | 'unavailable' | 'loading' | undefined
+  const sourceStatus = (key: string) => {
+    const status = profile?.sourceStatus[key]
+    return status === 'partial' ? 'loading' : status as 'available' | 'unavailable' | 'loading' | undefined
+  }
   const metricValue = (key: string, count: number) => sourceStatus(key) === 'loading' ? '…' : sourceStatus(key) === 'unavailable' ? '—' : String(count)
   const empty = (key: string, matterRecords = false) => filtered(activities?.[key] ?? [], matterRecords)
   const proposals = empty('proposals', true)
