@@ -819,12 +819,12 @@ app.get('/api/servers', async (req, res, next) => {
       funcao: row['Função'] ?? '', cargaHoraria: row['Carga Horária semanal'] ?? '',
       vinculo: row['Vinculo'] ?? '', admissao: row['Data de Admissão'] ?? '', demissao: row['Data de Demissão'] ?? '',
     }))
-    const historyMonthCount = (year - 2015) * 12 + month
+    const historyMonthCount = (year - 2015 + 1) * 12
     const activeVersion = datasetAssetFetcher ? await getActiveDatasetVersion() : null
     const historyCacheKey = `servers-history-${year}-${month}-${activeVersion?.id ?? 'assets'}`
     if (req.query.history === 'true' && !historyCache.has(historyCacheKey)) historyCache.set(historyCacheKey, datasetAssetFetcher
       ? (activeVersion
-        ? readMonthlyMetrics({ collection: 'servers', year, month }).then((metrics) => metrics ?? readPreparedHistory(preparedServerHistoryPath).then((bundle) => (bundle?.months ?? []).slice(0, historyMonthCount)))
+        ? readMonthlyMetrics({ collection: 'servers', year, month: 12 }).then((metrics) => metrics ?? readPreparedHistory(preparedServerHistoryPath).then((bundle) => (bundle?.months ?? []).slice(0, historyMonthCount)))
         : readPreparedHistory(preparedServerHistoryPath).then((bundle) => (bundle?.months ?? []).slice(0, historyMonthCount)))
       : Promise.all(Array.from({ length: historyMonthCount }, async (_, index) => {
           const currentYear = 2015 + Math.floor(index / 12)
@@ -858,8 +858,11 @@ app.get('/api/servers', async (req, res, next) => {
       payrollLinks.get(key).push(number(row['Venc. Referência']) + number(row['Gratificações']) + number(row['Gratif. Pessoais']) + number(row['Auxílios']) + number(row['Férias']))
     }
     const periodEnd = new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10)
+    const activePeople = people.filter((row) => !/^\d{4}-\d{2}-\d{2}$/.test(String(row.demissao)) || row.demissao > periodEnd)
+    const byVinculoAtivos = Object.entries(activePeople.reduce((acc, row) => { const key = row.vinculo || 'Não identificado'; acc[key] = (acc[key] ?? 0) + 1; return acc }, {})).map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value)
     const totals = {
-      ativos: people.filter((row) => !/^\d{4}-\d{2}-\d{2}$/.test(String(row.demissao)) || row.demissao > periodEnd).length,
+      ativos: activePeople.length,
+      byVinculoAtivos,
       byVinculo: Object.entries(people.reduce((acc, row) => { const key = row.vinculo || 'Não identificado'; acc[key] = (acc[key] ?? 0) + 1; return acc }, {})).map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value),
       byLotacao: Object.entries(people.reduce((acc, row) => { const key = row.lotacao || 'Lotação não identificada'; acc[key] = (acc[key] ?? 0) + 1; return acc }, {})).map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value),
       byCargo: Object.entries(people.reduce((acc, row) => { const key = row.cargo || 'Não identificado'; acc[key] = (acc[key] ?? 0) + 1; return acc }, {})).map(([label, value]) => ({ label, value })).sort((a, b) => b.value - a.value),
