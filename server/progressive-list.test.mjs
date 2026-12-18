@@ -37,3 +37,29 @@ test('advanceProgressiveList propagates source errors that are not budget limits
     /SAPL respondeu com status 503/,
   )
 })
+
+test('advanceProgressiveList retries transient source errors and resumes', async () => {
+  let pageThreeAttempts = 0
+  const result = await advanceProgressiveList({ rows: [{ id: 1 }], nextPage: 2, totalPages: 3 }, async (page) => {
+    if (page === 3 && pageThreeAttempts++ === 0) throw new Error('SAPL respondeu com status 503')
+    return makePage(page, 3)
+  }, { maxPages: 2, retryDelayMs: 0 })
+
+  assert.equal(result.complete, true)
+  assert.equal(pageThreeAttempts, 2)
+  assert.deepEqual(result.checkpoint.rows.map((row) => row.id), [1, 2, 3])
+})
+
+test('advanceProgressiveList attaches completed pages to a failed source request', async () => {
+  await assert.rejects(
+    advanceProgressiveList(null, async (page) => {
+      if (page === 2) throw new Error('SAPL respondeu com status 502')
+      return makePage(page, 4)
+    }, { maxPages: 3, maxRetries: 0 }),
+    (error) => {
+      assert.equal(error.progressiveCheckpoint.nextPage, 2)
+      assert.deepEqual(error.progressiveCheckpoint.rows.map((row) => row.id), [1])
+      return true
+    },
+  )
+})

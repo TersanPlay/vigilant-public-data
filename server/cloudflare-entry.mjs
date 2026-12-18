@@ -2,6 +2,7 @@ import { env } from 'cloudflare:workers'
 import { httpServerHandler } from 'cloudflare:node'
 import { getActiveDatasetVersion, setPrimaryDatabase } from './d1-dataset-store.mjs'
 import { handleDatasetSyncRequest } from './d1-dataset-importer.mjs'
+import { createLegislationCatalogStore } from './legislation-catalog-store.mjs'
 
 process.env.CLOUDFLARE_WORKER = '1'
 setPrimaryDatabase(env.DB)
@@ -13,14 +14,15 @@ try {
 }
 process.env.DATASET_SNAPSHOT_AT = activeDataset?.snapshot_at ?? env.DATASET_SNAPSHOT_AT ?? '2026-12-14T00:00:00-03:00'
 
-const { app, runWithWorkerRequestContext, setDatasetAssetFetcher } = await import('./index.mjs')
+const { app, runWithWorkerRequestContext, setDatasetAssetFetcher, setLegislationCatalogStore } = await import('./index.mjs')
 
 setDatasetAssetFetcher((assetPath, init) => env.ASSETS.fetch(new Request(new URL(assetPath, 'https://assets.local'), init)))
+setLegislationCatalogStore(createLegislationCatalogStore(env.RAW_SOURCES))
 const server = app.listen(0)
 const expressHandler = httpServerHandler(server)
 const cachePolicyFor = (url) => {
   if (url.pathname === '/api/payroll' || url.pathname === '/api/servers') return { ttl: 60, staleTtl: 86400, versioned: true }
-  if (url.pathname === '/api/legislation') return { ttl: 300, staleTtl: 86400 }
+  if (url.pathname === '/api/legislation') return { ttl: 60, staleTtl: 86400 }
   if (/^\/api\/representatives\/\d+\/cabinet-staff$/.test(url.pathname)) return { ttl: 900, staleTtl: 86400 }
   if (/^\/api\/representatives\/\d+$/.test(url.pathname) && url.searchParams.get('summary') !== 'true') return { ttl: 900, staleTtl: 86400, partialTtl: 2 }
   return null

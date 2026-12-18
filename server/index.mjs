@@ -5,7 +5,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { getActiveDatasetVersion, hasDatasetFile, readDatasetRows, readMonthlyMetrics } from './d1-dataset-store.mjs'
-import { advanceProgressiveList } from './progressive-list.mjs'
+import { advanceProgressiveList, isTransientSourceFailure } from './progressive-list.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.resolve(here, '..')
@@ -15,11 +15,16 @@ const requestContext = new AsyncLocalStorage()
 const maxSaplRequestBudgetUnits = 32
 let datasetAssetFetcher = null
 let serverDatasetBundlePromise = null
+let legislationCatalogStore = null
 
 export { app, port }
 
 export const setDatasetAssetFetcher = (fetcher) => {
   datasetAssetFetcher = typeof fetcher === 'function' ? fetcher : null
+}
+
+export const setLegislationCatalogStore = (store) => {
+  legislationCatalogStore = store && typeof store.readSnapshot === 'function' ? store : null
 }
 
 export const runWithWorkerRequestContext = (request, callback, waitUntil) => requestContext.run({
@@ -1091,6 +1096,7 @@ const saplNormUrl = (value) => { const id = asRelationId(value); return id > 0 ?
 const saplSessionUrl = (value) => { const id = asRelationId(value); return id > 0 ? `${SAPL_ORIGIN}/sessao/${id}/resumo` : `${SAPL_ORIGIN}/sessao/pesquisar-sessao` }
 const legislationRecordUrl = (item) => apiOrPageUrl(item.link_detail_backend) || `${SAPL_ORIGIN}/norma/${item.id}`
 const legislationProgressCachePath = '/__edge-cache/legislation-source-v1'
+const legislationSnapshotTtlMs = 5 * 60 * 1000
 
 const reserveSaplBudgetUnits = async (units) => {
   const context = requestContext.getStore()
@@ -1102,12 +1108,35 @@ const reserveSaplBudgetUnits = async (units) => {
 }
 
 const readLegislationProgress = async (cache, key) => {
-  if (!(await reserveSaplBudgetUnits(1))) throw new Error('SAPL request budget exceeded for this Worker invocation')
+  if (legislationCatalogStore?.readProgress) {
+    try {
+      const durable = await legislationCatalogStore.readProgress()
+      if (durable?.checkpoint) return durable.checkpoint
+    } catch (error) {
+      console.warn(JSON.stringify({ event: 'legislation_progress_store_read_failed', message: String(error?.message ?? error).slice(0, 200) }))
+    }
+  }
+  if (!(await reserveSaplBudgetUnits(1))) return
   return readCachedSaplPage(cache, key)
 }
 
 const persistLegislationProgress = async (cache, key, checkpoint) => {
-  if (!(await reserveSaplBudgetUnits(1))) throw new Error('SAPL request budget exceeded for this Worker invocation')
+  if (checkpoint.complete) {
+    const normaRows = checkpoint.rows ?? []
+    const snapshot = { time: Number(checkpoint.completedAt) || Date.now(), ...legislationRelationsFromRows(normaRows), normaRows }
+    try {
+      await legislationCatalogStore?.writeSnapshot?.(snapshot)
+      await legislationCatalogStore?.clearProgress?.()
+    } catch (error) {
+      console.warn(JSON.stringify({ event: 'legislation_snapshot_store_write_failed', message: String(error?.message ?? error).slice(0, 200) }))
+    }
+  } else {
+    try { await legislationCatalogStore?.writeProgress?.(checkpoint) }
+    catch (error) {
+      console.warn(JSON.stringify({ event: 'legislation_progress_store_write_failed', message: String(error?.message ?? error).slice(0, 200) }))
+    }
+  }
+  if (!(await reserveSaplBudgetUnits(1))) return
   const response = new Response(JSON.stringify(checkpoint), {
     headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=0, s-maxage=86400' },
   })
@@ -1154,7 +1183,29 @@ const loadLegislationSourceSnapshot = async () => {
   const isFreshComplete = cachedProgress?.complete && Date.now() - Number(cachedProgress.completedAt) < 5 * 60 * 1000
   if (isFreshComplete) {
     const normaRows = cachedProgress.rows ?? []
-    return { complete: true, snapshot: { time: Number(cachedProgress.completedAt), ...legislationRelationsFromRows(normaRows), normaRows } }
+    const snapshot = { time: Number(cachedProgress.completedAt), ...legislationRelationsFromRows(normaRows), normaRows }
+    await persistLegislationProgress(cache, progressKey, { ...cachedProgress, complete: true })
+    return { complete: true, snapshot }
+  }
+
+  if (cachedProgress?.complete) {
+    const normaRows = cachedProgress.rows ?? []
+    const snapshot = { time: Number(cachedProgress.completedAt) || Number(cachedProgress.updatedAt) || Date.now(), ...legislationRelationsFromRows(normaRows), normaRows }
+    let snapshotStoredDurably = false
+    try {
+      await legislationCatalogStore?.writeSnapshot?.(snapshot)
+      snapshotStoredDurably = Boolean(legislationCatalogStore?.writeSnapshot)
+    } catch (error) {
+      console.warn(JSON.stringify({ event: 'legislation_snapshot_store_write_failed', message: String(error?.message ?? error).slice(0, 200) }))
+    }
+    if (snapshotStoredDurably) {
+      try { await legislationCatalogStore?.clearProgress?.() } catch { /* a stale checkpoint is safe to replace */ }
+      try { await cache.delete(progressKey) } catch { /* an old cache entry is safe to ignore */ }
+    } else {
+      const restartCheckpoint = { rows: [], nextPage: 1, totalPages: Number(cachedProgress.totalPages) || null, complete: false, updatedAt: Date.now() }
+      await persistLegislationProgress(cache, progressKey, restartCheckpoint)
+    }
+    return { complete: true, snapshot, stale: true }
   }
 
   const checkpoint = cachedProgress && !cachedProgress.complete ? cachedProgress : null
@@ -1162,11 +1213,25 @@ const loadLegislationSourceSnapshot = async () => {
   listUrl.searchParams.set('o', '-ano,-data,-numero')
   listUrl.searchParams.set('page_size', '100')
   listUrl.searchParams.set('expand', 'tipo,materia,assuntos,autores')
-  const advanced = await advanceProgressiveList(checkpoint, async (pageNumber) => {
-    const pageUrl = new URL(listUrl)
-    if (pageNumber > 1) pageUrl.searchParams.set('page', String(pageNumber))
-    return saplJson(pageUrl.toString())
-  }, { maxPages: 7 })
+  let advanced
+  try {
+    advanced = await advanceProgressiveList(checkpoint, async (pageNumber) => {
+      const pageUrl = new URL(listUrl)
+      if (pageNumber > 1) pageUrl.searchParams.set('page', String(pageNumber))
+      return saplJson(pageUrl.toString())
+    }, { maxPages: 7 })
+  } catch (error) {
+    const saved = error?.progressiveCheckpoint ?? checkpoint
+    if (saved) await persistLegislationProgress(cache, progressKey, { ...saved, complete: false, updatedAt: Date.now() })
+    if (isTransientSourceFailure(error)) {
+      return {
+        complete: false,
+        retryable: true,
+        progress: { loadedPages: Math.max(0, Number(saved?.nextPage ?? 1) - 1), totalPages: Number(saved?.totalPages) || null },
+      }
+    }
+    throw error
+  }
   const nextCheckpoint = {
     ...advanced.checkpoint,
     complete: advanced.complete,
@@ -1203,16 +1268,54 @@ app.get('/api/legislation', async (req, res, next) => {
     const hit = legislationCache.get(cacheKey)
     if (hit && Date.now() - hit.time < 90000) return res.json(hit.value)
 
-    if (!legislationSourceSnapshot || Date.now() - legislationSourceSnapshot.time > 5 * 60 * 1000) {
+    if (!legislationSourceSnapshot && legislationCatalogStore?.readSnapshot) {
+      try {
+        const durable = await legislationCatalogStore.readSnapshot()
+        const snapshot = durable?.snapshot
+        if (Number.isFinite(Number(snapshot?.time))
+          && Array.isArray(snapshot?.normaRows)
+          && Array.isArray(snapshot?.typeRows)
+          && Array.isArray(snapshot?.authorRows)
+          && Array.isArray(snapshot?.subjectRows)) legislationSourceSnapshot = snapshot
+      } catch (error) {
+        console.warn(JSON.stringify({ event: 'legislation_snapshot_store_read_failed', message: String(error?.message ?? error).slice(0, 200) }))
+      }
+    }
+
+    const refreshLegislationSnapshot = () => {
       if (!legislationSourceInFlight) legislationSourceInFlight = loadLegislationSourceSnapshot().then((loaded) => {
         if (loaded.complete) legislationSourceSnapshot = loaded.snapshot
         return loaded
+      }).catch((error) => {
+        console.error(JSON.stringify({ event: 'legislation_catalog_refresh_failed', message: String(error?.message ?? error).slice(0, 240) }))
+        throw error
       }).finally(() => { legislationSourceInFlight = null })
-      const loaded = await legislationSourceInFlight
-      if (!loaded.complete) {
-        res.setHeader('Retry-After', '2')
-        return res.status(503).json({ status: 'unavailable', retryable: true, progress: loaded.progress, message: 'O acervo está sendo carregado em etapas para respeitar o limite da fonte oficial. A consulta será retomada automaticamente.' })
+      return legislationSourceInFlight
+    }
+
+    const hasSnapshot = Boolean(legislationSourceSnapshot?.normaRows)
+    const snapshotIsStale = hasSnapshot && Date.now() - legislationSourceSnapshot.time >= legislationSnapshotTtlMs
+    let loaded = null
+    if (!hasSnapshot) {
+      try { loaded = await refreshLegislationSnapshot() }
+      catch (error) {
+        if (!isTransientSourceFailure(error)) throw error
+        loaded = { complete: false, retryable: true, progress: { loadedPages: 0, totalPages: null } }
       }
+      if (loaded.complete) legislationSourceSnapshot = loaded.snapshot
+      if (!loaded.complete && !legislationSourceSnapshot) {
+        res.setHeader('Retry-After', '2')
+        return res.status(503).json({ status: 'unavailable', retryable: true, progress: loaded.progress, message: loaded.retryable ? 'A fonte oficial está respondendo de forma intermitente. A consulta será retomada do último lote confirmado.' : 'O acervo está sendo carregado em etapas para respeitar o limite da fonte oficial. A consulta será retomada automaticamente.' })
+      }
+      if (loaded.complete && Date.now() - loaded.snapshot.time >= legislationSnapshotTtlMs) {
+        const refresh = refreshLegislationSnapshot().catch(() => null)
+        const waitUntil = requestContext.getStore()?.waitUntil
+        if (waitUntil) waitUntil(refresh)
+      }
+    } else if (snapshotIsStale) {
+      const refresh = refreshLegislationSnapshot().catch(() => null)
+      const waitUntil = requestContext.getStore()?.waitUntil
+      if (waitUntil) waitUntil(refresh)
     }
     const { typeRows, authorRows, subjectRows, normaRows } = legislationSourceSnapshot
     const typeMap = new Map(typeRows.map((item) => [Number(item.id), item]))
@@ -1275,6 +1378,7 @@ app.get('/api/legislation', async (req, res, next) => {
     }
     const value = {
       status: 'available', count: filtered.length, page, pageSize, pages: pageCount, rows, featured,
+      sourceSnapshotAt: new Date(legislationSourceSnapshot.time).toISOString(),
       types: typeRows.map((item) => ({ id: Number(item.id), label: String(item.descricao ?? item.sigla ?? item.__str__ ?? '') })).filter((item) => item.label).sort((a, b) => a.label.localeCompare(b.label, 'pt-BR')),
       authors: [...new Map([...authorsByNorm.values()].flat().filter((item) => item.name).map((item) => [item.id, item])).values()].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR')),
       subjects: [...subjectMap.entries()].map(([id, label]) => ({ id, label })).filter((item) => item.label).sort((a, b) => a.label.localeCompare(b.label, 'pt-BR')),
